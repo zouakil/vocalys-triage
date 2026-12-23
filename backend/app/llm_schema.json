@@ -1,0 +1,18 @@
+{"type":"object","additionalProperties":false,
+"required":["complaint","symptoms","triage_level","red_flags","justification","pathway","imaging","trauma","atmist","questions"],
+"properties":{
+"complaint":{"type":"string","description":"Motif de recours en français, 8 mots maximum"},
+"symptoms":{"type":"array","items":{"type":"string"}},
+"triage_level":{"type":"string","enum":["1","2","3A","3B","4","5"]},
+"red_flags":{"type":"array","items":{"type":"string"}},
+"justification":{"type":"string"},
+"pathway":{"type":"string","enum":["resus","doctor","nurse"]},
+"imaging":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["modality","body_site","reason"],"properties":{"modality":{"type":"string","enum":["XR","CT","US","MR"]},"body_site":{"type":"string"},"reason":{"type":"string"}}}},
+"trauma":{"type":"object","additionalProperties":false,
+"required":["is_trauma","site","site_label","high_velocity","penetrating","amputation","deformity","function_loss","ischemia","loss_of_consciousness","anticoagulant"],
+"properties":{"is_trauma":{"type":"boolean"},"site":{"type":"string","enum":["limb","pelvis_spine","head","trunk_neck","other","none"]},"site_label":{"type":"string"},
+"high_velocity":{"type":"string","enum":["yes","no","unknown"]},"penetrating":{"type":"string","enum":["yes","no","unknown"]},"amputation":{"type":"string","enum":["yes","no","unknown"]},
+"deformity":{"type":"string","enum":["none","small","large","unknown"]},"function_loss":{"type":"string","enum":["none","partial","total","unknown"]},
+"ischemia":{"type":"string","enum":["yes","no","unknown"]},"loss_of_consciousness":{"type":"string","enum":["yes","no","unknown"]},"anticoagulant":{"type":"string","enum":["yes","no","unknown"]}}},
+"atmist":{"type":"object","additionalProperties":false,"required":["time","mechanism","injuries","signs","treatment"],"properties":{"time":{"type":"string"},"mechanism":{"type":"string"},"injuries":{"type":"string"},"signs":{"type":"string"},"treatment":{"type":"string"}}},
+"questions":{"type":"array","items":{"type":"string"},"description":"Up to 4 short questions staff should still ask"}}}

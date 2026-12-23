@@ -1,0 +1,30 @@
+@import "tailwindcss";
+@theme {
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --color-paper: #f3f6f6; --color-ink: #13252b; --color-mute: #566a71; --color-line: #d5dee0;
+  --color-brand: #0b5c66; --color-brand-dark: #08464e; --color-tint: #e3eff0;
+  --color-alert: #b3201f; --color-alert-tint: #fcebea; --color-warn: #8a4b00; --color-warn-tint: #fdf1dc;
+  --color-ok: #1b6b3f; --color-ok-tint: #e4f3ea;
+}
+body { @apply bg-paper text-ink antialiased; }
+:focus-visible { outline: 3px solid #2a93a0; outline-offset: 2px; }
+button:not(:disabled) { cursor: pointer; }
+@utility card { @apply rounded-2xl border border-line/70 bg-white; box-shadow: 0 1px 2px rgb(19 37 43 / .04), 0 6px 20px -8px rgb(19 37 43 / .10); }
+@utility field { @apply w-full rounded-xl border border-[#9fb0b5] bg-white px-3 py-2 text-ink transition-colors duration-200; }
+@utility nums { font-variant-numeric: tabular-nums; }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes word { from { opacity: 0; filter: blur(4px); } }
+@keyframes shimmer { to { background-position: -200% 0; } }
+@keyframes ring { 0% { box-shadow: 0 0 0 0 rgb(179 32 31 / .55); } 70%, 100% { box-shadow: 0 0 0 10px rgb(179 32 31 / 0); } }
+@keyframes pop { from { opacity: 0; transform: scale(.7); } 60% { transform: scale(1.05); } }
+.rise { animation: rise .35s cubic-bezier(.2,.8,.2,1) backwards; }
+.word { animation: word .35s ease-out backwards; }
+.pop { animation: pop .5s cubic-bezier(.2,.8,.2,1) backwards; }
+.ring-alert { animation: ring 1.6s ease-out infinite; }
+.shimmer { background: linear-gradient(90deg, #dfe8e9 25%, #f2f6f6 50%, #dfe8e9 75%) 0 0 / 200% 100%; animation: shimmer 1.4s linear infinite; }
+.drawer { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(30rem, 100vw); max-width: none; height: 100dvh; max-height: none; background: white; color: var(--color-ink); box-shadow: -20px 0 60px rgb(8 70 78 / .25); }
+.drawer[open] { animation: drawer .32s cubic-bezier(.2,.8,.2,1); }
+.drawer::backdrop { background: rgb(8 40 46 / .45); animation: fade .3s; }
+@keyframes drawer { from { transform: translateX(100%); } }
+@keyframes fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
