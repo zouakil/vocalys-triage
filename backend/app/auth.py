@@ -2,12 +2,14 @@
 import hashlib
 import hmac
 import secrets
+import threading
+import time
 from datetime import timedelta, timezone
 
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy import delete, select
 
-from .config import SESSION_HOURS
+from .config import DEMO, LOGIN_TRIES, LOGIN_WAIT, SESSION_HOURS
 from .db import Session, Token, User, now
 
 DEMO_PASSWORD = "demo"
@@ -28,6 +30,28 @@ def check_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(hash_password(password, stored.split("$")[0]), stored)
 
 
+NOBODY = hash_password(secrets.token_hex(8))  # checked for unknown names, so both answers take the same time
+_tries: dict[tuple[str, str], list[float]] = {}
+_tries_lock = threading.Lock()
+
+
+def check_tries(key: tuple[str, str]) -> None:
+    with _tries_lock:
+        recent = _tries[key] = [t for t in _tries.get(key, []) if t > time.monotonic() - LOGIN_WAIT]
+        if not recent:
+            del _tries[key]
+        if len(recent) >= LOGIN_TRIES:
+            raise HTTPException(429, "Trop d'essais. Réessayez dans une minute.")
+
+
+def note_try(key: tuple[str, str], good: bool) -> None:
+    with _tries_lock:
+        if good:
+            _tries.pop(key, None)
+        else:
+            _tries.setdefault(key, []).append(time.monotonic())
+
+
 def digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -35,16 +59,22 @@ def digest(token: str) -> str:
 def ensure_users() -> None:
     with Session() as db:
         have = set(db.scalars(select(User.username)))
+        if not DEMO:
+            if not have:
+                password = temporary_password()
+                db.add(User(username="admin", name="Administration", role="admin", password=hash_password(password), must_change=True))
+                db.commit()
+                print(f"\nPremier compte : identifiant admin, mot de passe provisoire {password}\n", flush=True)
+            return
         db.add_all(User(username=u, name=n, role=r, password=hash_password(DEMO_PASSWORD))
                    for u, n, r in DEMO_USERS if u not in have)
         db.commit()
 
 
-def open_session(user: User) -> str:
+def open_session(db, user: User) -> str:
     token = secrets.token_urlsafe(32)
-    with Session() as db:
-        db.add(Token(hash=digest(token), user_id=user.id, expires_at=now() + timedelta(hours=SESSION_HOURS)))
-        db.commit()
+    db.execute(delete(Token).where(Token.expires_at < now()))
+    db.add(Token(hash=digest(token), user_id=user.id, expires_at=now() + timedelta(hours=SESSION_HOURS)))
     return token
 
 

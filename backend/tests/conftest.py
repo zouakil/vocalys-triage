@@ -2,7 +2,11 @@ import os
 import tempfile
 
 _tmp = tempfile.mkdtemp(prefix="triage_test_")
-os.environ.update(DATABASE_URL=f"sqlite:///{_tmp}/t.db".replace("\\", "/"), DATA_DIR=_tmp, TRIAGE_BACKGROUND="0")
+_db = f"sqlite:///{_tmp}/t.db".replace("\\", "/")
+if os.getenv("TEST_POSTGRES"):  # same engine as the real application; needs: python -m stress.stack infra
+    from stress.stack import database
+    _db = database("pytest")
+os.environ.update(DATABASE_URL=_db, DATA_DIR=_tmp, TRIAGE_BACKGROUND="0", DEMO="1")
 
 import pytest
 from fastapi.testclient import TestClient

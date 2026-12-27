@@ -69,9 +69,9 @@ function Editor({ person, self, taken, close, reload }: { person: Person | null;
   const values = { name: f.name.trim(), role: f.role, specialty: f.role === "doctor" ? f.specialty.trim() || null : null, on_duty: f.on_duty };
   const leaves = !!person && person.role === "doctor" && person.patients > 0;
   const save = (e: FormEvent) => { e.preventDefault(); run(async () => {
-    if (person) { await send(`/admin/staff/${person.id}`, { ...values, active: person.active }, "PATCH"); await reload(); close(); }
+    if (person) { await send(`/admin/staff/${person.id}`, { ...values, active: person.active }, "PATCH"); await reload(); box.current?.close(); }
     else { const r = await send<Person & { password: string }>("/admin/staff", { ...values, username }); await reload(); setSecret(r); } }); };
-  const toggle = () => run(async () => { await send(`/admin/staff/${person!.id}`, body(person!, { active: !person!.active }), "PATCH"); await reload(); close(); });
+  const toggle = () => run(async () => { await send(`/admin/staff/${person!.id}`, body(person!, { active: !person!.active }), "PATCH"); await reload(); box.current?.close(); });
   return <dialog ref={box} aria-labelledby="editor-title" onClose={close} className="drawer"><div className="flex min-h-full flex-col p-6">
     <div className="mb-6 flex items-start justify-between gap-4"><div><h2 id="editor-title" className="text-2xl font-bold">{secret ? "Accès à transmettre" : person ? person.name : "Nouvelle personne"}</h2>{person && !secret && <p className="text-mute">{person.username}, dernière connexion : {when(person.last_login).toLowerCase()}</p>}</div>
       <button aria-label="Fermer" className="rounded-xl p-2 hover:bg-tint" onClick={() => box.current?.close()}><X /></button></div>

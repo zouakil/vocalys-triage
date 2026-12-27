@@ -1,6 +1,7 @@
 """Speech to text, vocal distress and clinical structuring."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -72,6 +73,16 @@ def _detect(model, wav: Path) -> str:
     return max(LANGUAGES, key=lambda code: probs.get(code, 0.0))
 
 
+# What Whisper writes when nobody speaks (measured on silence, noise and beeps, with full confidence).
+FILLER = re.compile(r"(sous-?titr|untertitel|sottotitoli|subt[ií]tulos|legendas|altyaz|amara\.org|ترجمة|اشتركوا|thanks? for watching)"
+                    r"|^(merci|merci beaucoup|thank you|thank you very much|thanks|you|bye|gracias|obrigad[oa]|grazie|danke|vielen dank|teşekkürler|شكرا)$", re.I)
+
+
+def has_speech(text: str) -> bool:
+    words = re.sub(r"[^\w\s.'-]", "", text).strip(" .'-\n")
+    return sum(c.isalpha() for c in words) >= 2 and not (len(words) < 60 and FILLER.search(words))
+
+
 def transcribe(wav: Path, language: str | None = "fr") -> tuple[str, str]:
     """Transcribe in the stated language. "auto" picks among LANGUAGES, "other" lets Whisper choose freely."""
     import torch
@@ -87,7 +98,7 @@ def transcribe(wav: Path, language: str | None = "fr") -> tuple[str, str]:
         r = model.transcribe(str(wav), language=code, fp16=torch.cuda.is_available())
     # Whisper can invent text on silence; keep only segments likely to be speech.
     text = " ".join(s["text"].strip() for s in r["segments"] if s["no_speech_prob"] < 0.8).strip()
-    if not text:
+    if not has_speech(text):
         raise NoSpeech("Aucune parole détectée")
     return text, code or r["language"]
 
@@ -148,6 +159,8 @@ def build_prompt(text: str, speaker: str, age, sex, pain) -> str:
         "- Write every free-text value in French, short and factual. Never invent: use 'unknown' or an empty string.\n"
         "- triage_level follows the French FRENCH scale: 1 life-threatening now, 2 severe or unstable, "
         "3A/3B potentially serious (3A if a relevant comorbidity), 4 stable needing one act, 5 minor.\n"
+        "- usable: false when the report gives no understandable health reason (silence, greetings, subtitles, random words). "
+        "Such a patient may be unable to speak: never treat it as minor.\n"
         "- red_flags: only signs actually reported that suggest an immediate threat; otherwise empty.\n"
         "- pathway: resus (vital threat), doctor, or nurse (minor care only).\n"
         "- imaging: exams a clinician might consider (XR, CT, US, MR), least irradiating suitable choice first; "
@@ -162,6 +175,31 @@ def build_prompt(text: str, speaker: str, age, sex, pain) -> str:
     )
 
 
+TRAUMA = json.loads(SCHEMA.read_text(encoding="utf-8"))["properties"]["trauma"]["properties"]
+NO_FLAG = {"", "aucun", "aucune", "aucun signe d'alerte", "aucun signe d’alerte", "non", "néant", "none", "null", "n/a", "unknown", "inconnu"}
+
+
+def texts(value, key: str) -> list[str]:
+    value = [value] if isinstance(value, str) else value or []
+    if not isinstance(value, list) or any(isinstance(x, (dict, list)) for x in value):
+        raise ValueError(f"Réponse IA mal formée : {key}")
+    return [str(x).strip() for x in value if x is not None and str(x).strip()]
+
+
+def check_trauma(t) -> dict:
+    """An unexpected value could hide a serious injury, so it is an error, not a blank."""
+    if not t:
+        return {}
+    if not isinstance(t, dict):
+        raise ValueError("Réponse IA mal formée : trauma")
+    for key, value in t.items():
+        rule = TRAUMA.get(key, {})
+        kind = {"boolean": bool, "string": str}.get(rule.get("type"), object)
+        if value is not None and (not isinstance(value, kind) or ("enum" in rule and value not in rule["enum"])):
+            raise ValueError(f"Réponse IA mal formée : trauma.{key}")
+    return t
+
+
 def parse_output(raw: str) -> dict:
     """Strict: a missing or invalid level is an error, never a silent 'non urgent'."""
     env = json.loads(raw)
@@ -174,13 +212,31 @@ def parse_output(raw: str) -> dict:
         raise ValueError("Réponse IA sans niveau de triage valide")
     if not str(data.get("justification") or "").strip():
         raise ValueError("Réponse IA sans justification")
+    if data.get("usable") is False:  # silence, noise or empty words: perhaps a patient who cannot speak
+        raise ValueError("Récit inexploitable : évaluez ce patient directement")
     for key in ("symptoms", "red_flags", "questions"):
-        data[key] = [str(x).strip() for x in data.get(key) or [] if str(x).strip()]
+        data[key] = texts(data.get(key), key)
+    data["red_flags"] = [x for x in data["red_flags"] if x.lower() not in NO_FLAG]
     data["imaging"] = [i for i in data.get("imaging") or [] if i.get("modality") in {"XR", "CT", "US", "MR"} and i.get("body_site")]
+    if any(not isinstance(i["body_site"], str) for i in data["imaging"]):
+        raise ValueError("Réponse IA mal formée : imaging")
     data["complaint"] = str(data.get("complaint") or "Motif à préciser")
-    data["trauma"] = data.get("trauma") or {}
-    data["atmist"] = data.get("atmist") or {}
+    data["trauma"] = check_trauma(data.get("trauma"))
+    data["atmist"] = data.get("atmist") if isinstance(data.get("atmist"), dict) else {}
     return data
+
+
+def run_limited(cmd: list[str], cwd: str, seconds: float) -> tuple[str, str, int]:
+    """subprocess.run waits for the helpers of a command it has killed: here they are stopped with it."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    try:
+        out, err = p.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+        p.kill()
+        raise
+    return out, err, p.returncode
 
 
 def structure(text: str, speaker: str, age, sex, pain) -> dict:
@@ -191,8 +247,7 @@ def structure(text: str, speaker: str, age, sex, pain) -> dict:
            "--disable-slash-commands", "--effort", config.AGY_EFFORT, "--print-timeout", f"{config.AGY_TIMEOUT}s",
            "--model", config.AGY_MODEL]
     with tempfile.TemporaryDirectory(prefix="triage_", ignore_cleanup_errors=True) as cwd:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=config.AGY_TIMEOUT + 15)
-    if p.returncode:
-        raise RuntimeError(f"agy code {p.returncode}: {(p.stderr or p.stdout)[:200]}")
-    return parse_output(p.stdout)
+        out, err, code = run_limited(cmd, cwd, config.AGY_TIMEOUT + 15)
+    if code:
+        raise RuntimeError(f"agy code {code}: {(err or out)[:200]}")
+    return parse_output(out)

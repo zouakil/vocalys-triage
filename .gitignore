@@ -8,6 +8,7 @@ data/
 models/
 tools/
 *.log
+Vocalys.exe
 *.db
 ~$*
 # School report: names and business plan, kept local

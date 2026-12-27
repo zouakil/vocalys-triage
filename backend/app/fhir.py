@@ -1,6 +1,8 @@
 """FHIR R4: mapping, outgoing queue, and reading back what radiology did."""
+from datetime import timedelta
+
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from .config import FHIR_URL
 from .db import ImagingOrder, Outbox, Session, Visit, Vitals, iso, now
@@ -24,8 +26,8 @@ def client() -> httpx.Client:
                         headers={"Content-Type": "application/fhir+json", "Cache-Control": "no-cache"})
 
 
-def queue(db, resource: dict) -> None:
-    db.add(Outbox(path=f"{resource['resourceType']}/{resource['id']}", resource=resource))
+def queue(db, visit_id: str, resource: dict) -> None:
+    db.add(Outbox(visit_id=visit_id, path=f"{resource['resourceType']}/{resource['id']}", resource=resource))
 
 
 def queue_visit(db, v: Visit) -> None:
@@ -44,8 +46,8 @@ def queue_visit(db, v: Visit) -> None:
         enc["reasonCode"] = [{"text": v.proposal["complaint"]}]
     if v.closed_at:
         enc["period"]["end"] = iso(v.closed_at)
-    queue(db, patient)
-    queue(db, enc)
+    queue(db, v.id, patient)
+    queue(db, v.id, enc)
 
 
 def queue_vitals(db, v: Visit, m: Vitals) -> None:
@@ -60,10 +62,10 @@ def queue_vitals(db, v: Visit, m: Vitals) -> None:
 
     for key, (code, name, unit) in LOINC.items():
         if getattr(m, key) is not None:
-            queue(db, obs(key, code, name) | {"valueQuantity": qty(getattr(m, key), unit)})
+            queue(db, v.id, obs(key, code, name) | {"valueQuantity": qty(getattr(m, key), unit)})
     parts = [("8480-6", "Systolic blood pressure", m.sbp), ("8462-4", "Diastolic blood pressure", m.dbp)]
     if any(p[2] is not None for p in parts):
-        queue(db, obs("bp", "85354-9", "Blood pressure panel") | {"component": [
+        queue(db, v.id, obs("bp", "85354-9", "Blood pressure panel") | {"component": [
             {"code": {"coding": [{"system": "http://loinc.org", "code": c, "display": n}]}, "valueQuantity": qty(x, "mm[Hg]")}
             for c, n, x in parts if x is not None]})
 
@@ -72,36 +74,63 @@ def queue_order(db, v: Visit, o: ImagingOrder) -> None:
     code, name = MODALITY[o.modality]
     risks = [k for k, x in o.safety.items() if x == "yes"]
     priority = "stat" if o.urgent else "routine"
-    queue(db, {"resourceType": "ServiceRequest", "id": o.id, "status": "active", "intent": "order", "priority": priority,
+    queue(db, v.id, {"resourceType": "ServiceRequest", "id": o.id, "status": "active", "intent": "order", "priority": priority,
                "category": [{"coding": [{"system": "http://snomed.info/sct", "code": "363679005", "display": "Imaging"}]}],
                "code": {"coding": [{"system": "http://snomed.info/sct", "code": code, "display": name}], "text": o.modality},
                "bodySite": [{"text": o.body_site}], "reasonCode": [{"text": o.reason}],
                "subject": ref("Patient", v.id), "encounter": ref("Encounter", v.id),
                "authoredOn": iso(o.created_at), "requester": {"display": o.ordered_by},
                "note": [{"text": "Risques signalés : " + (", ".join(risks) or "aucun")}]})
-    queue(db, {"resourceType": "Task", "id": o.id, "status": "requested", "intent": "order", "priority": priority,
+    queue(db, v.id, {"resourceType": "Task", "id": o.id, "status": "requested", "intent": "order", "priority": priority,
                "code": {"coding": [{"system": f"{SYS}/task", "code": "imaging"}]}, "focus": ref("ServiceRequest", o.id),
                "for": ref("Patient", v.id), "encounter": ref("Encounter", v.id), "authoredOn": iso(o.created_at)})
 
 
+RETRY = {401, 403, 404, 408, 409, 412, 425, 429}  # may work later; other 4xx mean the content itself is refused
+
+
 def flush() -> tuple[bool, bool]:
-    """Send queued resources in order. Returns (server reachable, an imaging order was delivered)."""
-    orders = False
+    """Send queued resources, in order for each patient. One patient's problem never holds up the others.
+    Returns (server working, an imaging order was delivered)."""
+    orders, sent, failing = False, 0, 0
+    unsent = (Outbox.sent_at.is_(None), Outbox.error.is_(None))
     with Session() as db, client() as http:
-        for item in db.scalars(select(Outbox).where(Outbox.sent_at.is_(None), Outbox.error.is_(None)).order_by(Outbox.id).limit(50)):
+        waiting = set(db.scalars(select(Outbox.visit_id).where(*unsent, Outbox.retry_at > now())))
+        q = select(Outbox).where(*unsent, or_(Outbox.visit_id.is_(None), Outbox.visit_id.not_in(waiting))).order_by(Outbox.id).limit(200)
+        for item in db.scalars(q).all():
+            if item.visit_id in waiting:
+                continue
             try:
-                r = http.put(item.path, json=item.resource)
+                r = http.get(item.path) if item.path.startswith("Task/") else None
+                # An answer may have been lost: never undo what radiology already did with this order.
+                if r is None or not r.is_success or r.json().get("status") == "requested":
+                    r = http.put(item.path, json=item.resource)
             except httpx.HTTPError:
-                return False, orders
-            if r.status_code >= 500 or r.status_code == 429:
                 return False, orders
             if r.is_success:
                 item.sent_at = now()
                 orders = orders or item.path.startswith("Task/")
-            else:  # rejected content: keep it visible instead of blocking the queue
+                sent += 1
+            elif r.status_code >= 500 or r.status_code in RETRY:
+                item.attempts += 1
+                item.retry_at = now() + timedelta(seconds=min(2 ** item.attempts, 60))
+                waiting.add(item.visit_id)
+                failing += 1
+            else:  # rejected content: keep it visible, staff can send it again
                 item.error = f"{r.status_code} {r.text[:500]}"
             db.commit()
-    return True, orders
+            if failing >= 3 and not sent:  # the server itself is in trouble
+                break
+    return not failing or sent > 0, orders
+
+
+def undelivered(db, visit_id: str) -> dict[str, str]:
+    """Resource path -> "rejected" or "late", for what the hospital system has not received."""
+    rows = db.execute(select(Outbox.path, Outbox.error, Outbox.attempts, Outbox.created_at)
+                      .where(Outbox.visit_id == visit_id, Outbox.sent_at.is_(None))).all()
+    stuck = any(attempts for _, _, attempts, _ in rows)  # later messages wait behind the one that fails
+    limit = iso(now() - timedelta(seconds=20))
+    return {path: "rejected" if error else "late" for path, error, attempts, at in rows if error or stuck or iso(at) < limit}
 
 
 TASK_STATUS = {"requested": "requested", "accepted": "scheduled", "in-progress": "in_progress", "completed": "completed"}

@@ -12,6 +12,10 @@ Prototype de parcours aux urgences : arrivée, tri, soins, imagerie, sortie.
 
 Première fois sur ce PC : voir d'abord [Installer](#installer-sur-un-autre-pc).
 
+**Le plus simple :** double-cliquer sur `Vocalys.exe`, puis « Démarrer » ou « Arrêter ». Il ouvre Docker Desktop si besoin, lance les conteneurs et l'application, puis le navigateur. Il doit rester dans le dossier du projet. S'il manque, le créer avec `powershell -ExecutionPolicy Bypass -File .\launcher\build.ps1`.
+
+Sans l'exe :
+
 1. Ouvrir **Docker Desktop**.
 2. Ouvrir PowerShell **dans le dossier du projet**, celui qui contient `start.ps1` (dans l'Explorateur : clic droit, « Ouvrir dans le Terminal »).
 3. Lancer :
@@ -24,13 +28,16 @@ Le navigateur s'ouvre sur http://127.0.0.1:8100. Attendre environ 30 secondes av
 
 | Besoin | Commande |
 |---|---|
-| Ajouter 5 patients fictifs (à chaque lancement avec cette option) | `powershell -ExecutionPolicy Bypass -File .\start.ps1 -Demo` |
+| Présentation : connexion en un clic avec les comptes de démonstration | `powershell -ExecutionPolicy Bypass -File .\start.ps1 -Demo` |
+| Ajouter 5 patients fictifs (à chaque lancement avec cette option) | ajouter `-Patients` à la commande |
 | Arrêter | `Ctrl+C`, puis `powershell -ExecutionPolicy Bypass -File .\stop.ps1` (les données sont conservées) |
 | Repartir de zéro | `docker compose down -v` (**efface patients et comptes**), puis vider `data/audio` |
 
 ## Comptes de démonstration
 
-Mot de passe : `demo`. La page de connexion propose un accès en un clic, sauf pour `dr.benali`.
+Créés seulement si le premier lancement se fait avec `-Demo`. Mot de passe : `demo`. Avec `-Demo`, la page de connexion propose un accès en un clic, sauf pour `dr.benali`.
+
+Sans `-Demo`, une base neuve ne contient qu'un compte `admin`, dont le mot de passe provisoire s'affiche dans la fenêtre PowerShell. Les comptes déjà créés ne changent pas : avant un usage sérieux, désactiver les comptes de démonstration ou changer leur mot de passe.
 
 | Identifiant | Rôle | Accès |
 |---|---|---|
@@ -51,16 +58,20 @@ La borne patient (http://127.0.0.1:8100/borne) ne demande pas de connexion : ell
 3. **Proposition.** Le LLM et les règles proposent une priorité, une orientation et des examens.
 4. **Décision.** Un soignant valide ou modifie, puis le patient est attribué à un médecin en service.
 5. **Soins et imagerie.** Les demandes partent à l'équipe et à la radiologie, et le compte rendu revient dans le dossier.
-6. **Sortie.** Signée par un médecin.
+6. **Sortie.** Signée par un médecin. Un infirmier peut renvoyer chez lui un cas simple : trié 4 ou 5, orienté « Soins infirmiers », sans imagerie ni alerte, avec une note sur les soins et conseils donnés.
 
 ## Règles de sécurité
 
 - Le dossier est enregistré avant toute analyse IA. En cas d'échec : « À évaluer manuellement ».
-- L'IA propose, un soignant décide. Choisir moins urgent que la proposition exige une justification.
+- L'IA propose, un soignant décide. Choisir moins urgent que la proposition exige une justification. Une nouvelle proposition ne remplace jamais un choix commencé : elle est signalée.
+- Sans parole exploitable (silence, bruit, mots vides), aucun niveau n'est proposé : « À évaluer manuellement ».
+- Si l'état s'aggrave après le tri, le patient remonte dans la liste avec une alerte.
 - La voix n'est analysée que si le patient parle lui-même. Elle peut relever l'urgence d'un niveau, jamais la baisser ni juger la sincérité.
 - Radiographie : infirmier de tri ou médecin. Scanner, échographie et IRM : médecin. Les risques (grossesse, pacemaker, contraste…) sont demandés avant l'envoi.
 - Désactiver un médecin réattribue ses patients aux médecins en service.
-- Si le serveur FHIR est arrêté, les envois attendent et repartent ensuite.
+- Si le serveur FHIR est arrêté, les envois attendent et repartent ensuite. Une demande que la radiologie n'a pas reçue est signalée dans le dossier et peut être renvoyée.
+- La borne s'efface après 90 secondes sans activité.
+- Cinq mots de passe faux bloquent l'identifiant pendant une minute.
 
 ## Organisation du code
 
@@ -111,7 +122,7 @@ cd backend
 ..\.venv\Scripts\python.exe -m pytest
 ```
 
-Les tests utilisent une base temporaire et une IA simulée.
+Les tests utilisent une base temporaire et une IA simulée. Les tests de charge, de pannes et d'abus sont décrits dans le [rapport de tests](docs/test-report.md).
 
 ## Limites connues
 
@@ -120,4 +131,5 @@ Les tests utilisent une base temporaire et une IA simulée.
 - La transcription, l'âge, le sexe et la douleur partent vers un LLM externe. L'audio et le champ « nom » restent sur le PC, mais un nom prononcé dans le message serait transmis.
 - Les écrans de la borne sont en français, même si le patient choisit une autre langue. « Autre langue » laisse Whisper deviner et reste moins fiable.
 - L'attribution automatique ne tient pas compte de la spécialité du médecin.
-- Les comptes `demo` et la connexion en un clic sont à retirer avant tout usage hors de ce PC.
+- L'application n'écoute que sur ce PC, sans HTTPS. Un accès depuis d'autres appareils demande une configuration en plus.
+- Les récits sont analysés un par un. Un cas grave décrit sans appuyer sur le bouton rouge attend son tour.

@@ -2,17 +2,39 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, inspect, text
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, event, inspect, text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, object_mapper, relationship, sessionmaker
 
 from .config import DATABASE_URL
 
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
+    **({} if DATABASE_URL.startswith("sqlite") else {"pool_size": 20, "max_overflow": 25}),  # one per request thread, plus workers
     connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {"connect_timeout": 5},
 )
 Session = sessionmaker(engine, expire_on_commit=False)
+
+
+def clean(value):
+    """PostgreSQL refuses NUL characters and half emojis; drop them instead of losing the patient."""
+    if isinstance(value, str):
+        return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {k: clean(x) for k, x in value.items()}
+    if isinstance(value, list):
+        return [clean(x) for x in value]
+    return value
+
+
+@event.listens_for(Session, "before_flush")
+def _clean_text(db, *_):
+    for obj in [*db.new, *db.dirty]:
+        for column in object_mapper(obj).column_attrs:
+            if column.key in obj.__dict__:
+                value = obj.__dict__[column.key]
+                if isinstance(value, (str, dict, list)) and (cleaned := clean(value)) != value:
+                    setattr(obj, column.key, cleaned)
 
 
 def now() -> datetime:
@@ -49,13 +71,22 @@ class User(Base):
 
 def migrate(target) -> None:
     """Add columns introduced after the first version, keeping existing data."""
-    wanted = {"active": "BOOLEAN NOT NULL DEFAULT TRUE", "must_change": "BOOLEAN NOT NULL DEFAULT FALSE",
-              "specialty": "VARCHAR(60)", "last_login": "TIMESTAMP WITH TIME ZONE"}
-    have = {c["name"] for c in inspect(target).get_columns("users")}
+    wanted = {
+        "users": {"active": "BOOLEAN NOT NULL DEFAULT TRUE", "must_change": "BOOLEAN NOT NULL DEFAULT FALSE",
+                  "specialty": "VARCHAR(60)", "last_login": "TIMESTAMP WITH TIME ZONE"},
+        "visits": {"request_id": "VARCHAR(48)", "decided_on": "VARCHAR(2)"},
+        "outbox": {"visit_id": "VARCHAR(36)", "attempts": "INTEGER NOT NULL DEFAULT 0", "retry_at": "TIMESTAMP WITH TIME ZONE"},
+    }
+    tables = set(inspect(target).get_table_names())
     with target.begin() as conn:
-        for name, ddl in wanted.items():
-            if name not in have:
-                conn.execute(text(f"ALTER TABLE users ADD COLUMN {name} {ddl}"))
+        for table in wanted.keys() & tables:
+            have = {c["name"] for c in inspect(conn).get_columns(table)}
+            for name in wanted[table].keys() - have:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {wanted[table][name]}"))
+                if name == "request_id":
+                    conn.execute(text("CREATE UNIQUE INDEX visits_request_id ON visits (request_id)"))
+                if name == "decided_on":  # decisions already taken were taken knowing the current proposal
+                    conn.execute(text("UPDATE visits SET decided_on = proposed WHERE priority IS NOT NULL"))
 
 
 class Token(Base):
@@ -90,6 +121,7 @@ class Visit(Base):
     pain: Mapped[int | None]
     immediate: Mapped[bool] = mapped_column(default=False)
     created_by: Mapped[str | None] = mapped_column(String(36))
+    request_id: Mapped[str | None] = mapped_column(String(48), unique=True)  # same form sent twice = same patient
 
     proposed: Mapped[str | None] = mapped_column(String(2))
     proposal: Mapped[dict] = mapped_column(default=dict)
@@ -99,6 +131,7 @@ class Visit(Base):
     priority: Mapped[str | None] = mapped_column(String(2))
     priority_by: Mapped[str | None] = mapped_column(String(80))
     priority_at: Mapped[datetime | None]
+    decided_on: Mapped[str | None] = mapped_column(String(2))  # proposal shown when the clinician decided
     override_reason: Mapped[str | None] = mapped_column(Text)
     pathway: Mapped[str | None] = mapped_column(String(12))
     doctor_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
@@ -195,6 +228,9 @@ class Outbox(Base):
     __tablename__ = "outbox"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     path: Mapped[str] = mapped_column(String(120))
+    visit_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    attempts: Mapped[int] = mapped_column(default=0)
+    retry_at: Mapped[datetime | None]
     resource: Mapped[dict]
     created_at: Mapped[datetime] = mapped_column(default=now)
     sent_at: Mapped[datetime | None]

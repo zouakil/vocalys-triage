@@ -1,6 +1,7 @@
 {"type":"object","additionalProperties":false,
-"required":["complaint","symptoms","triage_level","red_flags","justification","pathway","imaging","trauma","atmist","questions"],
+"required":["usable","complaint","symptoms","triage_level","red_flags","justification","pathway","imaging","trauma","atmist","questions"],
 "properties":{
+"usable":{"type":"boolean","description":"false if no understandable health reason is given"},
 "complaint":{"type":"string","description":"Motif de recours en français, 8 mots maximum"},
 "symptoms":{"type":"array","items":{"type":"string"}},
 "triage_level":{"type":"string","enum":["1","2","3A","3B","4","5"]},

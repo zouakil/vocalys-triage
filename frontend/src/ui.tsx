@@ -78,7 +78,7 @@ export function VoiceInput({ value, onChange, large = false, askLanguage = true 
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState<string | null>(null);
   const stopper = useRef<() => void>(() => {}), file = useRef<HTMLInputElement>(null);
-  const job = useRef(0), typed = useRef(""), live = useRef(value);
+  const job = useRef(0), opening = useRef(false), typed = useRef(""), live = useRef(value);
   live.current = value;
   useEffect(() => () => { job.current++; stopper.current(); }, []);
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
@@ -105,10 +105,14 @@ export function VoiceInput({ value, onChange, large = false, askLanguage = true 
     onChange({ ...NO_VOICE, spoken: live.current.spoken, text: live.current.transcribed ? typed.current : live.current.text });
   };
   const start = async () => {
-    setError(null);
+    if (opening.current) return;
+    opening.current = true; setError(null);
+    const asked = job.current;
     let stream: MediaStream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
     catch { setError("Micro indisponible. Autorisez-le, importez un fichier ou écrivez votre message."); return; }
+    finally { opening.current = false; }
+    if (asked !== job.current) { stream.getTracks().forEach((t) => t.stop()); return; }  // the person left while the microphone was opening
     const mine = job.current, rec = new MediaRecorder(stream), chunks: Blob[] = [];
     const ctx = new AudioContext(), an = ctx.createAnalyser(), buf = new Uint8Array(an.fftSize);
     ctx.createMediaStreamSource(stream).connect(an);
@@ -142,7 +146,7 @@ export function VoiceInput({ value, onChange, large = false, askLanguage = true 
     {state === "idle" && <div className="flex flex-wrap gap-3"><Button kind="primary" className={`min-w-60 flex-1 ${pad}`} onClick={start}><Mic size={large ? 30 : 20} /> Appuyer pour parler</Button>
       <Button className={pad} onClick={() => file.current?.click()}><Upload size={20} /> Importer un audio</Button>
       <input ref={file} type="file" hidden aria-label="Fichier audio" accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) f.size > 25 * 1024 * 1024 ? setError("Fichier trop volumineux (25 Mo maximum).") : accept(f); }} /></div>}
-    {state === "rec" && <><div className="flex h-16 items-center gap-1" aria-hidden>{bars.map((b, i) => <span key={i} className="flex-1 rounded-full bg-alert transition-[height] duration-100" style={{ height: `${8 + b * 92}%` }} />)}</div>
+    {state === "rec" && <><div data-recording className="flex h-16 items-center gap-1" aria-hidden>{bars.map((b, i) => <span key={i} className="flex-1 rounded-full bg-alert transition-[height] duration-100" style={{ height: `${8 + b * 92}%` }} />)}</div>
       <Button kind="danger" className={`w-full ${pad}`} onClick={() => stopper.current()}><Square size={20} fill="currentColor" /> Terminer <span className="nums">{time}</span></Button></>}
     {state === "done" && url && <div className="rise flex flex-wrap items-center gap-3"><audio controls src={url} className="min-w-0 flex-1" /><Button onClick={reset}><RotateCcw size={16} /> Recommencer</Button></div>}
     {error && <Notice>{error}</Notice>}

@@ -20,6 +20,27 @@ def most_urgent(*levels: str | None) -> str | None:
     return min(known, key=LEVELS.index) if known else None
 
 
+def child_rules(out: list, age: int, sbp, hr, rr, temp) -> None:
+    """Under 15. FRENCH gives heart rate up to 2 years and pressure from 1 to 10; the rest is a cautious prototype."""
+    def add(level: str, text: str, french: bool) -> None:
+        out.append((level, f"{text} pour {age} an{'s' if age > 1 else ''} ({'FRENCH' if french else 'prototype'})"))
+
+    if sbp is not None and sbp <= 70 + 2 * min(age, 10):
+        add("2", f"PAS {sbp} mmHg", 1 <= age <= 10)
+    if hr is not None:
+        low, high = (80, 180) if age < 1 else (60, 160) if age <= 2 else (50, 180)
+        if hr <= low or hr >= high:
+            add("2", f"FC {hr}/min", age <= 2)
+    if rr is not None:
+        high = 60 if age < 1 else 50 if age < 5 else 40
+        if rr >= high or rr <= 10:
+            add("2", f"FR {rr}/min", False)
+    if age < 1 and temp is not None and temp >= 38:
+        out.append(("2", f"Fièvre {temp} °C avant 1 an : vérifier si le nourrisson a moins de 3 mois (FRENCH)"))
+    if any(x is not None for x in (sbp, hr, rr)):
+        out.append(("3B", "Enfant : seuils adultes TA/FC/FR non applicables, avis soignant requis (prototype)"))
+
+
 def vital_rules(v: dict, age: int | None) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
 
@@ -43,13 +64,17 @@ def vital_rules(v: dict, age: int | None) -> list[tuple[str, str]]:
         elif temp <= 35.2 or temp >= 40:
             hit("2", f"Température {temp} °C")
 
+    if hr == 0 or rr == 0 or sbp == 0:  # at any age
+        out.append(("1", "Absence de pouls, de respiration ou de tension (prototype)"))
+
     if age is not None and age < 15:
-        if sbp is not None and 1 <= age <= 10 and sbp <= 70 + 2 * age:
-            hit("2", f"PAS {sbp} mmHg pour {age} ans")
-        if any(x is not None for x in (sbp, hr, rr)):
-            out.append(("3B", "Enfant : seuils adultes TA/FC/FR non applicables, avis soignant requis (prototype)"))
+        child_rules(out, age, sbp, hr, rr, temp)
         return out
 
+    if rr is not None and 0 < rr <= 8:
+        out.append(("2", f"FR {rr}/min, respiration très lente (prototype)"))
+    if temp is not None and temp >= 38 and sbp and hr is not None and hr >= sbp:
+        hit("3B", f"Fièvre avec FC {hr} supérieure ou égale à la PAS {sbp}")
     if sbp is not None:
         if sbp <= 70:
             hit("1", f"PAS {sbp} mmHg")
@@ -122,6 +147,8 @@ def build_proposal(visit: dict, analyses: list[dict], voices: list[dict], vitals
             add("alerte", "2", "Signes d'alerte : " + ", ".join(a["red_flags"]))
         for level, text in trauma_rules(a.get("trauma") or {}):
             add("regle", level, text)
+        if a["pathway"] == "resus":
+            add("ia", "2", "L'IA évoque une menace vitale")
     for level, text in vital_rules(vitals or {}, visit.get("age")):
         add("constante", level, text)
     if (visit.get("pain") or 0) >= 8:
@@ -162,10 +189,18 @@ def build_proposal(visit: dict, analyses: list[dict], voices: list[dict], vitals
     }
 
 
-def imaging_blocks(modality: str, sex: str, age: int | None, safety: dict) -> tuple[list[str], list[str]]:
+def recorded_risks(pregnant: str | None, allergies: str | None) -> set[str]:
+    """Imaging risks already written in the file."""
+    found = {"pregnancy"} if pregnant == "yes" else set()
+    if any(word in (allergies or "").lower() for word in ("iode", "iodé", "contraste", "gadolin")):
+        found.add("contrast")
+    return found
+
+
+def imaging_blocks(modality: str, sex: str, age: int | None, safety: dict, recorded: set[str] = frozenset()) -> tuple[list[str], list[str]]:
     """Return (missing answers, positive risks) for an imaging request."""
     questions = []
-    if modality in {"XR", "CT"} and sex != "M" and (age is None or 12 <= age <= 55):
+    if modality in {"XR", "CT"} and sex != "M" and (age is None or 12 <= age <= 55 or "pregnancy" in recorded):
         questions.append(("pregnancy", "grossesse possible"))
     if modality == "MR":
         questions += [("pacemaker", "pacemaker ou dispositif implanté"), ("metal", "corps étranger métallique")]

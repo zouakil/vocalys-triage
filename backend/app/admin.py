@@ -81,6 +81,9 @@ def add_person(body: NewPerson, me: User = Depends(admin_only)):
 def edit_person(user_id: str, body: PersonEdit, me: User = Depends(admin_only)):
     name, specialty = clean(body)
     with Session() as db:
+        service.lock_staff(db)
+        if not db.get(User, me.id).active:
+            raise HTTPException(401, "Session expirée, reconnectez-vous")
         u = find(db, user_id)
         if u.id == me.id and (not body.active or body.role != "admin"):
             raise HTTPException(409, "Vous ne pouvez pas désactiver votre propre compte ni retirer votre rôle")
@@ -101,7 +104,7 @@ def edit_person(user_id: str, body: PersonEdit, me: User = Depends(admin_only)):
         u.name, u.role, u.specialty, u.on_duty, u.active = name, body.role, specialty, body.on_duty, body.active
         db.flush()
         if stops_treating:  # no patient may be left with a doctor who can no longer log in
-            for v in db.scalars(select(Visit).where(Visit.doctor_id == u.id, Visit.status != "closed")).all():
+            for v in db.scalars(select(Visit).where(Visit.doctor_id == u.id, Visit.status != "closed").order_by(Visit.id).with_for_update()).all():
                 other = service.pick_doctor(db)
                 if not other:
                     raise HTTPException(409, "Ce médecin suit des patients et aucun autre médecin n'est en service")
@@ -110,6 +113,7 @@ def edit_person(user_id: str, body: PersonEdit, me: User = Depends(admin_only)):
                 service.audit(db, me.name, v.id, f"Patient réattribué de {old} à {other.name}")
         if lost_access:
             close_sessions(db, u.id)
+            service.sessions_changed = True
         if changes:
             service.audit(db, me.name, None, f"{old} : " + ", ".join(changes))
         db.commit()
@@ -124,9 +128,10 @@ def reset_password(user_id: str, me: User = Depends(admin_only)):
         raise HTTPException(409, "Changez votre propre mot de passe depuis « Mon compte »")
     password = temporary_password()
     with Session() as db:
-        u = find(db, user_id)
+        u = db.get(User, find(db, user_id).id, with_for_update={"key_share": True}, populate_existing=True)
         u.password, u.must_change = hash_password(password), True
         close_sessions(db, u.id)
+        service.sessions_changed = True
         service.audit(db, me.name, None, f"{u.name} : mot de passe réinitialisé")
         db.commit()
     service.notify()

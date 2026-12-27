@@ -44,6 +44,7 @@ function PreAlert({ onSent, sent }: { onSent: (ticket: string) => void; sent: st
     <div><h2 className="mb-3 font-semibold">Constantes</h2><VitalInputs value={vitals} onChange={setVitals} /></div>
     <label className="flex items-center gap-3 rounded-xl bg-alert-tint p-4 font-semibold text-alert"><input type="checkbox" className="h-5 w-5" checked={f.immediate} onChange={(e) => set({ immediate: e.target.checked })} /> Urgence vitale : préparer le déchocage</label>
     {error && <Notice>{error}</Notice>}
-    <Button kind="primary" className="min-h-14 w-full text-lg" disabled={busy || (!voice.audio && !voice.text.trim())} onClick={submit}><Send size={20} /> {busy ? "Envoi…" : "Prévenir les urgences"}</Button>
+    {!f.immediate && !voice.audio && !voice.text.trim() && <p className="text-sm text-warn">Ajoutez une transmission vocale ou quelques mots pour pouvoir envoyer.</p>}
+    <Button kind="primary" className="min-h-14 w-full text-lg" disabled={busy || (!f.immediate && !voice.audio && !voice.text.trim())} onClick={submit}><Send size={20} /> {busy ? "Envoi…" : "Prévenir les urgences"}</Button>
   </section>;
 }

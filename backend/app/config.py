@@ -26,6 +26,9 @@ BACKGROUND = os.getenv("TRIAGE_BACKGROUND", "1") == "1"
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 MAX_AUDIO_SECONDS = 180
 SESSION_HOURS = 12
+DEMO = os.getenv("DEMO", "0") == "1"  # demo accounts with a known password
+LOGIN_TRIES, LOGIN_WAIT = 5, 60  # wrong passwords, then seconds to wait
+TRANSCRIBE_SLOTS = 4  # previews running or waiting for the graphics card
 
 if FFMPEG_DIR.exists():  # Whisper calls "ffmpeg" by name
     os.environ["PATH"] = f"{FFMPEG_DIR}{os.pathsep}{os.environ.get('PATH', '')}"

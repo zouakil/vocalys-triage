@@ -2,10 +2,10 @@ import "@fontsource-variable/inter";
 import "./index.css";
 import { type FormEvent, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Link, NavLink, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Link, NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { MotionConfig } from "motion/react";
-import { LogOut } from "lucide-react";
-import { type Me, send, session, useLive, useSocket } from "./api";
+import { LogOut, UserRound } from "lucide-react";
+import { EXPIRED, type Me, get, send, session, useLive, useSocket } from "./api";
 import { Button, Field, Notice, Tag, useAction } from "./ui";
 import { Logo, SLOGAN } from "./Logo";
 import { Kiosk } from "./Kiosk";
@@ -18,6 +18,8 @@ const HOME: Record<string, string> = { ambulance: "/ambulance", nurse: "/dossier
 const DEMO = [["ioa", "Infirmière de tri"], ["dr.martin", "Médecin"], ["ambulance", "Ambulancier"], ["ide", "Infirmière de soins"], ["as", "Aide-soignant"], ["radio", "Radiologie"], ["admin", "Administration"]];
 
 function Login() {
+  const [expired] = useState(() => sessionStorage.getItem(EXPIRED) !== null), [demo, setDemo] = useState(false);
+  useEffect(() => { sessionStorage.removeItem(EXPIRED); get<{ demo: boolean }>("/health").then((h) => setDemo(h.demo), () => {}); }, []);
   const [username, setUser] = useState(""), [password, setPass] = useState("");
   const { busy, error, run } = useAction();
   const enter = (u: string, p: string) => run(async () => session.set(await send<Me>("/login", { username: u, password: p })));
@@ -30,10 +32,10 @@ function Login() {
       <h2 className="text-xl font-semibold">Connexion du personnel</h2>
       <Field label="Identifiant"><input className="field" autoComplete="username" value={username} onChange={(e) => setUser(e.target.value)} /></Field>
       <Field label="Mot de passe"><input className="field" type="password" autoComplete="current-password" value={password} onChange={(e) => setPass(e.target.value)} /></Field>
-      {error && <Notice>{error}</Notice>}
+      {expired && !error && <Notice tone="warn">Votre session a expiré ou a été fermée. Reconnectez-vous.</Notice>}{error && <Notice>{error}</Notice>}
       <Button type="submit" kind="primary" className="w-full" disabled={busy || !username || !password}>Se connecter</Button></form>
-      <div className="mt-6 border-t border-line pt-4"><p className="mb-2 text-sm text-mute">Comptes de démonstration</p>
-        <div className="grid grid-cols-2 gap-2">{DEMO.map(([u, l]) => <Button key={u} className="text-sm" disabled={busy} onClick={() => enter(u, "demo")}>{l}</Button>)}</div></div></div>
+      {demo && <div className="mt-6 border-t border-line pt-4"><p className="mb-2 text-sm text-mute">Comptes de démonstration</p>
+        <div className="grid grid-cols-2 gap-2">{DEMO.map(([u, l]) => <Button key={u} className="text-sm" disabled={busy} onClick={() => enter(u, "demo")}>{l}</Button>)}</div></div>}</div>
   </main>;
 }
 
@@ -42,7 +44,8 @@ function Shell({ me }: { me: Me }) {
   const { data: health } = useLive<{ fhir: { online: boolean; waiting: number; rejected: number } }>("/health");
   const link = ({ isActive }: { isActive: boolean }) => `rounded-xl px-3 py-2 font-medium ${isActive ? "bg-white/15" : "hover:bg-white/10"}`;
   const home = HOME[me.role];
-  return <div className="flex min-h-screen flex-col">
+  const fixed = useLocation().pathname.startsWith("/dossiers");  // the list and the case scroll inside their own column
+  return <div className={`flex min-h-screen flex-col ${fixed ? "lg:h-screen" : ""}`}>
     <header className="flex flex-wrap items-center gap-x-4 gap-y-2 bg-brand-dark px-4 py-2 text-white">
       <span className="flex items-center gap-2 text-lg font-bold"><Logo size={26} /> Vocalys</span>
       <nav className="flex gap-1 text-sm"><NavLink to={home} className={link}>Mon poste</NavLink>
@@ -50,8 +53,8 @@ function Shell({ me }: { me: Me }) {
       <div className="ml-auto flex items-center gap-3 text-sm">
         {health && !health.fhir.online && <Tag tone="warn">SIH hors ligne{health.fhir.waiting > 0 && `, ${health.fhir.waiting} envois en attente`}</Tag>}
         {health && health.fhir.rejected > 0 && <Tag tone="alert">{health.fhir.rejected} envois FHIR refusés</Tag>}
-        <NavLink to="/compte" className="hidden rounded-xl px-2 py-1 hover:bg-white/10 sm:inline" title="Changer mon mot de passe">{me.name}</NavLink>
-        <button className="rounded p-2 hover:bg-white/10" aria-label="Se déconnecter" onClick={() => session.set(null)}><LogOut size={18} /></button></div>
+        <NavLink to="/compte" className="rounded-xl p-2 hover:bg-white/10" title="Changer mon mot de passe" aria-label={`${me.name}, changer mon mot de passe`}><UserRound size={18} className="sm:hidden" /><span className="hidden sm:inline">{me.name}</span></NavLink>
+        <button className="rounded p-2 hover:bg-white/10" aria-label="Se déconnecter" onClick={() => { send("/logout").catch(() => {}); session.set(null); }}><LogOut size={18} /></button></div>
     </header>
     {!online && <div role="alert" className="bg-warn-tint px-4 py-2 text-center text-sm font-semibold text-warn">Mises à jour en direct interrompues. Reconnexion en cours, les données peuvent dater.</div>}
     {me.must_change ? <Password me={me} forced /> : <Routes>

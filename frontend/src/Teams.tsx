@@ -59,12 +59,12 @@ function RisPanel({ r, reload }: { r: RisRow; reload: () => void }) {
     {r.status === "completed" && <Notice tone="ok">Compte rendu transmis aux urgences.</Notice>}{error && <Notice>{error}</Notice>}</section>;
 }
 
-type BoardRow = Pick<Summary, "ticket" | "status" | "arrival_mode" | "priority" | "location" | "arrived_at" | "eta_at" | "due_at" | "imaging">;
+type BoardRow = Pick<Summary, "ticket" | "status" | "arrival_mode" | "priority" | "location" | "arrived_at" | "eta_at" | "due_at" | "imaging" | "retriage">;
 export function Board() {
   const { data, error } = useLive<BoardRow[]>("/board"), now = useNow();
   const cols: [string, string][] = [["en_route", "En route"], ["awaiting_triage", "À trier"], ["awaiting_care", "Attend un soignant"], ["in_care", "Pris en charge"]];
   return <main className="p-4">{error && <Notice>{error}</Notice>}<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{cols.map(([s, title]) => { const rows = data?.filter((v) => v.status === s) ?? []; return <section key={s}>
     <h2 className="mb-3 flex justify-between border-b-2 border-ink pb-2 text-xl font-bold">{title}<span className="nums">{rows.length}</span></h2><ul className="space-y-2">{rows.map((v) => { const img = v.imaging.at(-1); return <motion.li key={v.ticket} layoutId={v.ticket} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ type: "spring", stiffness: 260, damping: 30 }} className="card flex items-center gap-3 p-3"><Priority level={v.priority} />
-      <div className="min-w-0"><b className="nums text-xl">{v.ticket}</b><p className="text-sm text-mute">{s === "en_route" ? `Arrivée ${clock(v.eta_at)}` : v.location ?? ARRIVAL[v.arrival_mode]}</p>{img && <Tag>{MODALITY[img.modality]} : {ORDER_STATUS[img.status].toLowerCase()}</Tag>}</div>
+      <div className="min-w-0"><b className="nums text-xl">{v.ticket}</b><p className="text-sm text-mute">{s === "en_route" ? `Arrivée ${clock(v.eta_at)}` : v.location ?? ARRIVAL[v.arrival_mode]}</p>{v.retriage && <Tag tone="alert">À réévaluer</Tag>}{img && <Tag>{MODALITY[img.modality]} : {ORDER_STATUS[img.status].toLowerCase()}</Tag>}</div>
       {v.arrived_at && <span className={`nums ml-auto text-sm font-semibold ${v.due_at && Date.parse(v.due_at) < now ? "text-alert" : ""}`}>{span(minutes(v.arrived_at, now))}</span>}</motion.li>; })}</ul></section>; })}</div></main>;
 }
